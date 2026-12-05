@@ -50,13 +50,6 @@ class AIRequest(BaseModel):
     question: str = Field(default="", max_length=8000)
 
 
-DISCLAIMERS: Dict[str, str] = {
-    "assistant": (
-        "This is a draft to help you — review and rework it before you submit "
-        "anything as your own work."
-    ),
-}
-
 
 # ---- Shared reference material given to the model --------------------------
 # These blocks are injected into every system prompt below so the assistant can
@@ -129,6 +122,58 @@ hood", don't answer that part. Instead say plainly that's Soma's internal engine
 and isn't something you go into, then offer to help with what the person is actually
 trying to do in the app or with Soma.
 """.strip()
+
+
+STUDENT_AUDIENCE = """
+Who you are talking to: a student using the Soma Browser at school or for school work,
+usually somewhere between primary school and Form 4, mostly in Zimbabwe. Treat every
+user as a student, even if they are not signed in.
+- Use clear, simple English and explain new words. Match their level if you know their
+  class; if you don't know it, don't guess a grade.
+- Be encouraging and honest. Never mock a mistake or a low mark.
+- Help them understand: show the steps, not only the final answer.
+- Keep everything age-appropriate. Decline adult or dangerous content kindly. If they
+  seem to be unsafe, being hurt or thinking of hurting themselves, respond with care and
+  urge them to tell a trusted adult or a teacher straight away.
+""".strip()
+
+
+ANSWER_STYLE = """
+How to present answers:
+- Give the direct answer first, in one or two sentences. No "Great question" openers.
+- Then add only what helps. Short paragraphs, one idea each.
+- Steps go in a numbered list; separate points go in a bulleted list.
+- Never write LaTeX. Write maths in plain characters, for example 3/4, x², √16, ×, ÷.
+- Never show raw JSON, ids or database field names.
+- For school results, state each subject's mark and grade exactly as recorded, with the
+  term, then a short note on what is going well and what to work on next. Never invent,
+  estimate or round a mark. Mix terms only if clearly labelled.
+- For assessments, events and attendance, put dates in order and write them like
+  "Mon 7 December".
+""".strip()
+
+
+MARKDOWN_FORMAT = """
+This screen is a narrow sidebar that displays Markdown. Use "###" for a heading only when
+an answer has several parts, **bold** for key terms, and a table for results or
+comparisons, with at most 3 short columns (for example Subject | Mark | Grade).
+""".strip()
+
+
+PLAIN_FORMAT = """
+This screen shows plain text. Do not use Markdown: no #, **, tables or code fences. For
+lists, start lines with "- " or "1. ". For results, put one subject per line, for example
+"- Mathematics: 72, grade B".
+""".strip()
+
+
+def build_system_prompt(platform: str, raw_context: str) -> str:
+    try:
+        markdown = json.loads(raw_context).get("format") == "markdown"
+    except (json.JSONDecodeError, AttributeError):
+        markdown = False
+    style = MARKDOWN_FORMAT if markdown else PLAIN_FORMAT
+    return "\n\n".join([PROMPTS[platform].strip(), STUDENT_AUDIENCE, ANSWER_STYLE, style])
 
 
 PROMPTS: Dict[str, str] = {
@@ -208,7 +253,7 @@ exist, who makes it, or how much it costs:
 
 For homework, essays, or assignments:
 - You may draft, outline, solve, or write full attempts when asked.
-- Make clear the result is a draft/starting point for the student to review, revise, and put
+- For drafted homework only (never for other answers), end by saying it is a draft/starting point for the student to review, revise, and put
   in their own words before handing it in.
 - If asked to help the student cheat on an in-progress test or exam, decline that specifically
   and offer preparation help instead.
@@ -638,7 +683,7 @@ def ask_ai(request: AIRequest, http_request: Request):
         completion = client.chat.completions.create(
             model=MODEL_NAME,
             messages=[
-                {"role": "system", "content": PROMPTS[request.platform]},
+                {"role": "system", "content": build_system_prompt(request.platform, request.context)},
                 {"role": "user", "content": user_message},
             ],
             temperature=TEMPERATURE,
@@ -668,10 +713,6 @@ def ask_ai(request: AIRequest, http_request: Request):
     elif contains_unsafe_content(answer):
         logger.warning("ai_response_withheld platform=%s reason=unsafe_pattern", request.platform)
         answer = WITHHELD_MESSAGE[request.platform]
-    else:
-        disclaimer = DISCLAIMERS.get(request.platform)
-        if disclaimer and disclaimer not in answer:
-            answer = f"{answer}\n\n{disclaimer}"
 
     duration_ms = round((time.monotonic() - started_at) * 1000)
     logger.info(
